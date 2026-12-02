@@ -1,0 +1,843 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Disk Defragmenter</title>
+<meta name="description" content="A late-90s style disk defragmenter that simulates reading, moving and compacting clusters on a fragmented drive.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' shape-rendering='crispEdges'%3E%3Crect x='0.5' y='3.5' width='15' height='10' fill='%23c0c0c0' stroke='%23000'/%3E%3Crect x='2' y='5' width='12' height='5' fill='%23fff'/%3E%3Crect x='2' y='5' width='3' height='2' fill='%230000a8'/%3E%3Crect x='5' y='5' width='2' height='2' fill='%23008a8a'/%3E%3Crect x='8' y='5' width='3' height='2' fill='%2340c8f0'/%3E%3Crect x='2' y='8' width='2' height='2' fill='%2340c8f0'/%3E%3Crect x='5' y='8' width='4' height='2' fill='%230000a8'/%3E%3Crect x='11' y='8' width='2' height='2' fill='%23e80000'/%3E%3C/svg%3E">
+<style>
+/* Layout: teal desktop, one bevelled draggable window centred on it, taskbar along the bottom.
+   Deliberately single-theme: the late-90s desktop is the whole point. */
+:root{
+  --desk:#008080; --face:#c0c0c0; --hi:#ffffff; --lt:#dfdfdf; --lo:#808080; --dk:#0a0a0a;
+  --ink:#000000; --paper:#ffffff; --sel:#000080; --sel-ink:#ffffff;
+  --title-a:#000080; --title-b:#1084d0; --title-off-a:#808080; --title-off-b:#b5b5b5;
+  --shut-bg:#000000; --shut-ink:#ff8c1a; --muted:#404040;
+  --ui: Tahoma, "MS Sans Serif", "Microsoft Sans Serif", Geneva, "Segoe UI", Verdana, sans-serif;
+  --raised: inset -1px -1px var(--dk), inset 1px 1px var(--hi), inset -2px -2px var(--lo), inset 2px 2px var(--lt);
+  --pressed: inset -1px -1px var(--hi), inset 1px 1px var(--dk), inset -2px -2px var(--lt), inset 2px 2px var(--lo);
+  --winframe: inset -1px -1px var(--dk), inset 1px 1px var(--lt), inset -2px -2px var(--lo), inset 2px 2px var(--hi);
+  --sunken: inset -1px -1px var(--hi), inset 1px 1px var(--lo), inset -2px -2px var(--lt), inset 2px 2px var(--dk);
+  --shallow: inset -1px -1px var(--hi), inset 1px 1px var(--lo);
+  color-scheme: light;
+  padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+*,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none!important}
+html{height:100%;box-sizing:border-box;background:linear-gradient(var(--desk) 50%, var(--face) 50%)}
+body{height:100%;margin:0;background:var(--desk);color:var(--ink);font:12px/1.4 var(--ui);overflow:hidden}
+button{font:inherit;color:var(--ink)}
+#screen{height:100%;display:flex;flex-direction:column;position:relative}
+
+/* Desktop */
+#desk{flex:1;min-height:0;position:relative;display:flex;align-items:center;justify-content:center;
+  padding-block:12px;padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+.desk-icon{position:absolute;top:14px;left:max(16px, env(safe-area-inset-left, 0px));width:80px;display:flex;flex-direction:column;align-items:center;gap:4px;
+  background:none;border:0;padding:2px;cursor:pointer;color:var(--hi)}
+.desk-icon span{padding:0 2px;text-align:center;line-height:1.25}
+.desk-icon:focus-visible{outline:none}
+.desk-icon:focus-visible span{background:var(--sel);outline:1px dotted var(--hi)}
+
+/* Window chrome */
+.win{background:var(--face);box-shadow:var(--winframe);padding:3px;display:flex;flex-direction:column;max-width:100%;max-height:100%}
+.titlebar{display:flex;align-items:center;gap:4px;min-height:20px;padding:2px 2px 2px 4px;
+  background:linear-gradient(90deg, var(--title-a), var(--title-b));color:var(--hi);user-select:none;-webkit-user-select:none}
+.titlebar svg.ico{flex:none}
+.titlebar h1,.titlebar h2{margin:0;flex:1;min-width:0;font-size:12px;font-weight:bold;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.inactive>.titlebar{background:linear-gradient(90deg, var(--title-off-a), var(--title-off-b));color:var(--face)}
+.tb-btns{display:flex;flex:none}
+.tb-btn{width:16px;height:14px;padding:0;border:0;background:var(--face);box-shadow:var(--raised);display:grid;place-items:center;cursor:pointer}
+.tb-btn:active{box-shadow:var(--pressed)}
+.tb-btn:active svg{transform:translate(1px,1px)}
+.tb-btn.close{margin-left:2px}
+.tb-btn:focus-visible{outline:1px dotted var(--ink);outline-offset:-3px}
+.win-body{padding:10px 8px 8px;display:flex;flex-direction:column;gap:9px;min-height:0;flex:1}
+
+/* Main window */
+#mainWin{width:660px;position:relative;z-index:1;transform:translate(var(--dx,0px), var(--dy,0px))}
+#mainWin .titlebar{touch-action:none;cursor:default}
+#mainWin.compact{width:400px}
+#mainWin.max{width:100%;height:100%;transform:none}
+.map{flex:0 1 380px;min-height:120px;overflow-x:hidden;overflow-y:scroll;background:var(--paper);box-shadow:var(--sunken);padding:4px}
+#mainWin.max .map{flex:1 1 auto}
+.map canvas{display:block;margin:0 auto;image-rendering:pixelated}
+.compact .detail-only{display:none!important}
+.status-row{display:flex;justify-content:space-between;gap:4px 16px;flex-wrap:wrap}
+.status-row #pctText{font-variant-numeric:tabular-nums}
+.progress{height:20px;background:var(--paper);box-shadow:var(--shallow);padding:3px}
+.bar{height:100%;width:0;background:repeating-linear-gradient(90deg, var(--sel) 0 9px, transparent 9px 11px)}
+.btn-row{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+.btn{min-width:75px;height:23px;padding:0 10px;border:0;background:var(--face);box-shadow:var(--raised);cursor:pointer;white-space:nowrap}
+.btn.default{box-shadow:0 0 0 1px var(--dk), var(--raised)}
+.btn:active:not(:disabled){box-shadow:var(--pressed);padding:1px 9px 0 11px}
+.btn.default:active:not(:disabled){box-shadow:0 0 0 1px var(--dk), var(--pressed)}
+.btn:focus-visible{outline:1px dotted var(--ink);outline-offset:-5px}
+.btn:disabled{color:var(--lo);text-shadow:1px 1px 0 var(--hi);cursor:default}
+.statusbar{display:flex;gap:3px;margin:0 -5px -5px}
+.statusbar span{flex:1 1 0;min-width:0;padding:2px 5px;box-shadow:var(--shallow);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+
+/* Dialogs */
+.modal{position:absolute;inset:0;z-index:5;display:grid;place-items:center;padding-block:12px;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+.modal{grid-template-columns:minmax(0, 1fr)}
+.modal>.dialog{grid-area:1/1;width:min(390px, 100%)}
+.modal>.dialog.narrow{width:min(340px, 100%)}
+.dialog .win-body{gap:12px;overflow:auto}
+.dialog p{margin:0;max-width:60ch}
+.dlg-hero{display:flex;gap:12px;align-items:flex-start}
+.dlg-hero>div{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
+.info{color:var(--muted);min-height:3.2em}
+.sel{appearance:none;-webkit-appearance:none;width:100%;height:22px;border:0;border-radius:0;font:inherit;color:var(--ink);padding:2px 24px 2px 5px;
+  background:var(--paper) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='18' shape-rendering='crispEdges'%3E%3Crect width='16' height='18' fill='%23c0c0c0'/%3E%3Cpath d='M0 0h15v1H1v16H0z' fill='%23dfdfdf'/%3E%3Cpath d='M1 1h13v1H2v14H1z' fill='%23fff'/%3E%3Cpath d='M15 0h1v18H0v-1h15z' fill='%230a0a0a'/%3E%3Cpath d='M14 1h1v16H1v-1h13z' fill='%23808080'/%3E%3Cpath d='M4 7h7v1h-1v1H9v1H8v1H7v-1H6V9H5V8H4z' fill='%23000'/%3E%3C/svg%3E") no-repeat right 2px center;
+  box-shadow:var(--sunken);cursor:pointer}
+.sel:focus-visible{outline:1px dotted var(--ink);outline-offset:-4px}
+fieldset{margin:0;border:1px solid var(--lo);box-shadow:inset 1px 1px 0 var(--hi), 1px 1px 0 var(--hi);padding:10px 10px 10px;display:flex;flex-direction:column;gap:8px}
+legend{padding:0 3px}
+.opt{display:flex;align-items:flex-start;gap:7px;cursor:pointer}
+.opt span{padding-top:0}
+.cb,.rb{appearance:none;-webkit-appearance:none;margin:1px 0 0;flex:none;background:var(--paper);cursor:pointer}
+.cb{width:13px;height:13px;box-shadow:var(--sunken)}
+.cb:checked{background:var(--paper) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' shape-rendering='crispEdges'%3E%3Cpath d='M9 3h1v3H9v1H8v1H7v1H6v1H5V9H4V8H3V5h1v1h1v1h1V6h1V5h1V4h1z' fill='%23000'/%3E%3C/svg%3E") no-repeat}
+.rb{width:12px;height:12px;border-radius:50%;box-shadow:inset 1px 1px var(--lo), inset -1px -1px var(--hi), inset 2px 2px var(--dk), inset -2px -2px var(--lt)}
+.rb:checked{background:radial-gradient(circle, var(--ink) 0 2px, var(--paper) 2.5px)}
+.cb:focus-visible+span,.rb:focus-visible+span{outline:1px dotted var(--ink)}
+.radios{display:grid;grid-template-columns:repeat(4, auto);gap:6px 14px;justify-content:start}
+@media (max-width:420px){.radios{grid-template-columns:repeat(2, auto)}}
+.note{color:var(--muted)}
+.legend-list{display:grid;grid-template-columns:auto 1fr;gap:7px 10px;align-items:center}
+.legend-list canvas{display:block}
+
+/* Taskbar */
+#taskbar{flex:none;height:30px;display:flex;align-items:center;gap:4px;background:var(--face);
+  box-shadow:inset 0 1px var(--lt), inset 0 2px var(--hi);padding-block:3px 2px;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+.tbtn{height:22px;display:flex;align-items:center;gap:4px;padding:0 6px;border:0;background:var(--face);box-shadow:var(--raised);cursor:pointer;white-space:nowrap}
+.tbtn:focus-visible{outline:1px dotted var(--ink);outline-offset:-4px}
+.start{font-weight:bold;flex:none}
+.tbtn.on,.tbtn:active{box-shadow:var(--pressed)}
+.task{flex:0 1 190px;min-width:0;justify-content:flex-start}
+.task.on{background:repeating-conic-gradient(var(--hi) 0 25%, var(--face) 0 50%) 0 0/2px 2px;font-weight:bold}
+.task span{overflow:hidden;text-overflow:ellipsis}
+.tray{margin-left:auto;flex:none;height:22px;display:flex;align-items:center;gap:6px;padding:0 8px 0 4px;box-shadow:var(--shallow);font-variant-numeric:tabular-nums}
+.tray button{background:none;border:0;padding:0;display:grid;cursor:pointer}
+.tray button:focus-visible{outline:1px dotted var(--ink)}
+
+/* Start menu */
+.start-menu{position:absolute;bottom:28px;left:max(16px, env(safe-area-inset-left, 0px));z-index:8;flex-direction:row;width:230px}
+.sm-banner{width:24px;background:linear-gradient(0deg, var(--title-a), var(--title-b));color:var(--face);display:flex;align-items:flex-end;justify-content:center;padding:6px 0}
+.sm-banner span{writing-mode:vertical-rl;transform:rotate(180deg);font-weight:bold;font-size:16px;letter-spacing:.04em}
+.sm-items{flex:1;display:flex;flex-direction:column;padding:2px 0}
+.sm-items button{display:flex;align-items:center;gap:10px;height:34px;padding:0 10px 0 6px;border:0;background:none;text-align:left;cursor:pointer}
+.sm-items button:hover,.sm-items button:focus-visible{background:var(--sel);color:var(--sel-ink);outline:none}
+.sm-items .chk{margin-left:auto;font-weight:bold}
+.sm-items hr{border:0;height:2px;margin:3px 2px;box-shadow:inset 0 1px var(--lo), inset 0 -1px var(--hi)}
+
+/* Shut down */
+#shutdown{position:fixed;inset:0;z-index:20;background:var(--shut-bg);color:var(--shut-ink);display:grid;place-content:center;text-align:center;gap:28px;cursor:pointer;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+#shutdown p{margin:0;font:bold clamp(20px, 4.5vw, 34px)/1.4 var(--ui);text-wrap:balance}
+#shutdown small{color:var(--lo);font-size:12px}
+@media (prefers-reduced-motion: reduce){ .bar{transition:none} }
+</style>
+</head>
+<body>
+
+<div id="screen">
+  <main id="desk">
+    <button type="button" class="desk-icon" id="deskIcon"><span class="ico32"></span><span>Disk Defragmenter</span></button>
+
+    <section class="win" id="mainWin" aria-labelledby="mainTitle">
+      <header class="titlebar" id="mainBar">
+        <span class="ico16"></span>
+        <h1 id="mainTitle">Defragmenting Drive C</h1>
+        <div class="tb-btns">
+          <button type="button" class="tb-btn" id="btnMin" aria-label="Minimize"></button>
+          <button type="button" class="tb-btn" id="btnMax" aria-label="Maximize"></button>
+          <button type="button" class="tb-btn close" id="btnClose" aria-label="Close"></button>
+        </div>
+      </header>
+      <div class="win-body">
+        <div class="map detail-only" id="mapWrap"><canvas id="map" role="img" aria-label="Cluster map of the drive"></canvas></div>
+        <div class="status-row"><span id="statusText">Checking drive for errors...</span><span id="pctText">0% Complete</span></div>
+        <div class="progress" id="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar" id="bar"></div></div>
+        <div class="btn-row">
+          <button type="button" class="btn" id="btnStop">Stop</button>
+          <button type="button" class="btn" id="btnPause">Pause</button>
+          <button type="button" class="btn detail-only" id="btnLegend">Legend</button>
+          <button type="button" class="btn detail-only" id="btnSettings">Settings...</button>
+          <button type="button" class="btn" id="btnDetails">Hide Details</button>
+        </div>
+        <div class="statusbar detail-only"><span id="sbCluster">Cluster 1</span><span id="sbMoved">0 moved</span><span id="sbTime">0:00:00</span></div>
+      </div>
+    </section>
+
+    <div class="modal" id="modal" hidden></div>
+  </main>
+
+  <footer id="taskbar">
+    <button type="button" class="tbtn start" id="btnStart" aria-haspopup="menu" aria-expanded="false"><span class="ico16"></span>Start</button>
+    <button type="button" class="tbtn task on" id="btnTask"><span class="ico16"></span><span id="taskLabel">Disk Defragmenter</span></button>
+    <div class="tray">
+      <button type="button" id="btnSpeaker" aria-label="Turn drive sounds on"></button>
+      <span id="clock">12:00 PM</span>
+    </div>
+  </footer>
+
+  <div class="win start-menu" id="startMenu" role="menu" hidden>
+    <div class="sm-banner"><span>Disk Tools</span></div>
+    <div class="sm-items">
+      <button type="button" role="menuitem" id="smDefrag"><span class="ico24"></span>Disk Defragmenter</button>
+      <button type="button" role="menuitem" id="smSound"><span class="spk24"></span>Drive Sounds<span class="chk" id="smSoundChk"></span></button>
+      <hr>
+      <button type="button" role="menuitem" id="smShut"><svg width="24" height="24" viewBox="0 0 24 24" shape-rendering="crispEdges" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="13" fill="#c0c0c0" stroke="#000"/><rect x="5" y="5" width="14" height="10" fill="#000080"/><rect x="9" y="17" width="6" height="2" fill="#808080"/><rect x="6.5" y="19.5" width="11" height="2" fill="#c0c0c0" stroke="#000"/></svg>Shut Down...</button>
+    </div>
+  </div>
+</div>
+
+<div id="shutdown" hidden><p>It's now safe to turn off<br>your computer.</p><small>Click anywhere to start up again</small></div>
+
+<script>
+(() => {
+'use strict';
+const $ = s => document.querySelector(s);
+const fmt = n => n.toLocaleString('en-US');
+
+/* ---------- Icons (original pixel art) ---------- */
+const ICON = s => `<svg class="ico" width="${s}" height="${s}" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><rect x="0.5" y="3.5" width="15" height="10" fill="#c0c0c0" stroke="#000"/><rect x="1" y="4" width="14" height="1" fill="#fff"/><rect x="2" y="5" width="12" height="5" fill="#fff"/><rect x="2" y="5" width="3" height="2" fill="#0000a8"/><rect x="5" y="5" width="2" height="2" fill="#008a8a"/><rect x="8" y="5" width="3" height="2" fill="#40c8f0"/><rect x="2" y="8" width="2" height="2" fill="#40c8f0"/><rect x="5" y="8" width="4" height="2" fill="#0000a8"/><rect x="11" y="8" width="2" height="2" fill="#e80000"/><rect x="11" y="11" width="2" height="1" fill="#00d000"/><rect x="1" y="12" width="14" height="1" fill="#808080"/></svg>`;
+const SPEAKER = (s, on) => `<svg width="${s}" height="${s}" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 5.5h3l4-3.5v12l-4-3.5h-3z" fill="#ffff00" stroke="#000" stroke-linejoin="round"/>${on
+  ? '<path d="M10.5 5.5q1.6 2.5 0 5M12.5 3.5q3 4.5 0 9" fill="none" stroke="#000"/>'
+  : '<path d="M10 5.5l5 5M15 5.5l-5 5" stroke="#d00000" stroke-width="1.6"/>'}</svg>`;
+const G_MIN = '<svg width="8" height="7" viewBox="0 0 8 7" aria-hidden="true"><rect x="1" y="5" width="6" height="2" fill="currentColor"/></svg>';
+const G_MAX = '<svg width="9" height="9" viewBox="0 0 9 9" aria-hidden="true"><path d="M0 0h9v9H0zM1 2v6h7V2z" fill="currentColor" fill-rule="evenodd"/></svg>';
+const G_RESTORE = '<svg width="9" height="9" viewBox="0 0 9 9" aria-hidden="true"><path d="M2 0h7v6H7V2H2z M0 3h6v6H0zM1 5v3h4V5z" fill="currentColor" fill-rule="evenodd"/></svg>';
+const G_CLOSE = '<svg width="8" height="7" viewBox="0 0 8 7" shape-rendering="crispEdges" aria-hidden="true"><path d="M0 0h2v1h1v1h2V1h1V0h2v1H7v1H6v1H5v1h1v1h1v1h1v1H6V6H5V5H3v1H2v1H0V6h1V5h1V4h1V3H2V2H1V1H0z" fill="currentColor"/></svg>';
+document.querySelectorAll('.ico16').forEach(e => e.outerHTML = ICON(16));
+document.querySelectorAll('.ico24').forEach(e => e.outerHTML = ICON(24));
+document.querySelectorAll('.ico32').forEach(e => e.outerHTML = ICON(32));
+$('#btnMin').innerHTML = G_MIN; $('#btnMax').innerHTML = G_MAX; $('#btnClose').innerHTML = G_CLOSE;
+
+/* ---------- Settings ---------- */
+const reduceMotion = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+const settings = { rearrange: true, check: true, speed: 'normal', sound: false, flash: !reduceMotion };
+try { const s = JSON.parse(localStorage.getItem('defrag-settings') || '{}'); ['rearrange','check','speed','flash'].forEach(k => { if (k in s) settings[k] = s[k]; }); } catch (e) {}
+function saveSettings() { try { localStorage.setItem('defrag-settings', JSON.stringify({ rearrange: settings.rearrange, check: settings.check, speed: settings.speed, flash: settings.flash })); } catch (e) {} }
+
+const SPEEDS = {
+  slow:   { label: 'Slow',   d: 170, run: 4 },
+  normal: { label: 'Normal', d: 55,  run: 8 },
+  fast:   { label: 'Fast',   d: 16,  run: 12 },
+  turbo:  { label: 'Turbo',  d: 1.2, run: 24 },
+};
+if (!SPEEDS[settings.speed]) settings.speed = 'normal';
+
+/* ---------- Drives ---------- */
+const FREE = -1, BAD = -2, LOCK = -3;
+const DRIVES = {
+  C: { letter: 'C', label: 'Local Disk',  n: 3200, fill: .62, frag: .22, avg: 9, bad: 3, lock: 16, slow: 1 },
+  D: { letter: 'D', label: 'Data',        n: 2600, fill: .76, frag: .5,  avg: 6, bad: 7, lock: 0,  slow: 1 },
+  A: { letter: 'A', label: '3½ Floppy',   n: 360,  fill: .55, frag: .4,  avg: 4, bad: 2, lock: 0,  slow: 3.2 },
+};
+
+function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+function makeDisk(letter) {
+  const cfg = DRIVES[letter], n = cfg.n;
+  const rnd = mulberry32((Math.random() * 4294967296) >>> 0);
+  const ri = k => Math.floor(rnd() * k);
+  const grid = new Int32Array(n).fill(FREE);
+  if (cfg.lock) {
+    const at = Math.floor(n * (0.38 + rnd() * 0.22));
+    for (let i = 0; i < cfg.lock; i++) grid[at + i] = LOCK;
+    for (let i = 0; i < 3; i++) grid[ri(n)] = LOCK;
+  }
+  for (let i = 0; i < cfg.bad; i++) grid[Math.floor(n * 0.1) + ri(Math.floor(n * 0.85))] = BAD;
+  let freeCells = 0; for (let i = 0; i < n; i++) if (grid[i] === FREE) freeCells++;
+
+  const dataTarget = Math.floor(freeCells * cfg.fill);
+  const files = []; let total = 0;
+  while (total < dataTarget) {
+    let size = 1 + Math.floor(-Math.log(1 - rnd()) * cfg.avg);
+    size = Math.min(size, dataTarget - total);
+    files.push({ id: files.length, size, base: total, prog: rnd() < 0.42 });
+    total += size;
+  }
+  const prog = new Uint8Array(total);
+  for (const f of files) if (f.prog) prog.fill(1, f.base, f.base + f.size);
+
+  // Split some files into fragments, then scatter every fragment across the disk with holes between them.
+  const chunks = [];
+  for (const f of files) {
+    let k = 1;
+    if (f.size > 1 && rnd() < cfg.frag) k = 2 + ri(Math.min(5, f.size - 1));
+    const cuts = new Set(); while (cuts.size < k - 1) cuts.add(1 + ri(f.size - 1));
+    const pts = [0, ...[...cuts].sort((a, b) => a - b), f.size];
+    for (let q = 0; q < pts.length - 1; q++) chunks.push({ start: f.base + pts[q], len: pts[q + 1] - pts[q] });
+  }
+  for (let i = chunks.length - 1; i > 0; i--) { const j = ri(i + 1); [chunks[i], chunks[j]] = [chunks[j], chunks[i]]; }
+  const spread = Math.floor((freeCells - total) * (0.55 + rnd() * 0.25));
+  const w = chunks.map(() => Math.pow(rnd(), 3)); const ws = w.reduce((a, b) => a + b, 0) || 1;
+  let cur = 0;
+  chunks.forEach((c, idx) => {
+    let gap = Math.floor(spread * w[idx] / ws);
+    while (gap > 0) { if (grid[cur] === FREE) gap--; cur++; }
+    for (let j = 0; j < c.len; j++) { while (grid[cur] !== FREE) cur++; grid[cur] = c.start + j; cur++; }
+  });
+  const pos = new Int32Array(total);
+  for (let i = 0; i < n; i++) if (grid[i] >= 0) pos[grid[i]] = i;
+  return { letter, cfg, n, grid, pos, files, total, prog, clean: false, refragged: false };
+}
+
+function onlyFixedBetween(d, a, b) {
+  if (b <= a) return false;
+  for (let i = a + 1; i < b; i++) { const g = d.grid[i]; if (g !== LOCK && g !== BAD) return false; }
+  return true;
+}
+function fragPct(d) {
+  let fc = 0;
+  for (const f of d.files) {
+    for (let j = 1; j < f.size; j++) {
+      const a = d.pos[f.base + j - 1], b = d.pos[f.base + j];
+      if (b !== a + 1 && !onlyFixedBetween(d, a, b)) { fc += f.size; break; }
+    }
+  }
+  return d.total ? Math.round(100 * fc / d.total) : 0;
+}
+
+// Final layout: files packed from the start of the disk, in their current order, programs first if asked.
+function planDisk(d, rearrange) {
+  const first = f => d.pos[f.base];
+  let fs = d.files.slice().sort((a, b) => first(a) - first(b));
+  if (rearrange) fs = [...fs.filter(f => f.prog), ...fs.filter(f => !f.prog)];
+  d.order = new Int32Array(d.total); let k = 0;
+  for (const f of fs) for (let j = 0; j < f.size; j++) d.order[k++] = f.base + j;
+  d.targets = [];
+  for (let i = 0; i < d.n; i++) { const g = d.grid[i]; if (g !== BAD && g !== LOCK) d.targets.push(i); }
+}
+
+const disks = {};
+function freshDisks() { for (const L of Object.keys(DRIVES)) disks[L] = makeDisk(L); }
+function refragmentClean() { for (const L of Object.keys(disks)) if (disks[L].clean) { disks[L] = makeDisk(L); disks[L].refragged = true; } }
+
+/* ---------- Cluster map rendering ---------- */
+const PAPER = '#ffffff';
+const CELL = {
+  free:  ['#ffffff', '#ffffff', '#dadada'],
+  prog:  ['#008a8a', '#45baba', '#004848'],
+  opt:   ['#0000a8', '#4040d4', '#000050'],
+  other: ['#40c8f0', '#a2e6fa', '#1a7ea0'],
+  lock:  ['#ffffff', '#ffffff', '#b4b4b4'],
+  bad:   ['#121212', '#555555', '#000000'],
+  read:  ['#00cc00', '#7cf07c', '#005c00'],
+  write: ['#e80000', '#ff8080', '#6c0000'],
+};
+// All coordinates are whole device pixels, so neighbouring cells never share an anti-aliased edge.
+function paintCell(c, x, y, s, key, b = 1) {
+  c.fillStyle = PAPER; c.fillRect(x, y, s, s);
+  if (!key) return;
+  const [f, h, l] = CELL[key], q = s - b;
+  c.fillStyle = f; c.fillRect(x, y, q, q);
+  c.fillStyle = h; c.fillRect(x, y, q, b); c.fillRect(x, y, b, q);
+  c.fillStyle = l; c.fillRect(x, y + q - b, q, b); c.fillRect(x + q - b, y, b, q);
+  if (key === 'lock') { c.fillStyle = '#d00000'; const d = 3 * b, o = Math.floor((q - d) / 2); c.fillRect(x + o, y + o, d, d); }
+}
+
+const canvas = $('#map'), ctx = canvas.getContext('2d'), mapWrap = $('#mapWrap');
+let cols = 40, Sd = 9, B = 1, rowH = 9, lastW = -1, lastDpr = 0;
+let disk = null, job = null;
+let dirty = new Uint8Array(0), dirtyList = [], needFull = false;
+
+function keyAt(i) {
+  if (i >= job.revealed) return null;
+  const h = settings.flash ? job.hl[i] : 0; if (h === 1) return 'read'; if (h === 2) return 'write';
+  const g = disk.grid[i];
+  if (g === FREE) return 'free'; if (g === BAD) return 'bad'; if (g === LOCK) return 'lock';
+  if (disk.prog[g]) return job.done[i] ? 'opt' : 'prog';
+  return 'other';
+}
+function layout(force) {
+  const w = mapWrap.clientWidth - 8, dpr = window.devicePixelRatio || 1;
+  if (w <= 0 || !disk || !job) return;
+  if (!force && w === lastW && dpr === lastDpr) return;
+  lastW = w; lastDpr = dpr;
+  const S = window.innerWidth < 520 ? 8 : 9;          // cell size in CSS px, chosen from the screen so it can't oscillate
+  Sd = Math.max(6, Math.round(S * dpr));              // cell size in whole device pixels
+  B = Math.max(1, Math.floor(dpr));                   // bevel / gap thickness in device pixels
+  rowH = Sd / dpr;
+  cols = Math.max(8, Math.floor((w * dpr) / Sd));
+  const rows = Math.ceil(disk.n / cols);
+  canvas.width = cols * Sd; canvas.height = rows * Sd;
+  canvas.style.width = (canvas.width / dpr) + 'px'; canvas.style.height = (canvas.height / dpr) + 'px';
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  needFull = true;
+  flush();                                            // repaint right away so a resize never shows a blank frame
+}
+window.addEventListener('resize', () => layout(false));
+function mark(i) { if (!dirty[i]) { dirty[i] = 1; dirtyList.push(i); } }
+function markRange(a, b) { for (let i = a; i < b; i++) mark(i); }
+function flush() {
+  if (!disk) return;
+  if (needFull) {
+    needFull = false;
+    ctx.fillStyle = PAPER; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    for (let i = 0; i < disk.n; i++) paintCell(ctx, (i % cols) * Sd, Math.floor(i / cols) * Sd, Sd, keyAt(i), B);
+    dirty.fill(0); dirtyList.length = 0; return;
+  }
+  for (const i of dirtyList) { dirty[i] = 0; paintCell(ctx, (i % cols) * Sd, Math.floor(i / cols) * Sd, Sd, keyAt(i), B); }
+  dirtyList.length = 0;
+}
+new ResizeObserver(() => layout(false)).observe(mapWrap);
+
+let userScrollAt = 0;
+['wheel', 'touchstart', 'pointerdown'].forEach(ev => mapWrap.addEventListener(ev, () => userScrollAt = performance.now(), { passive: true }));
+function follow(i) {
+  if (performance.now() - userScrollAt < 4000 || !mapWrap.clientHeight) return;
+  const y = Math.floor(i / cols) * rowH, top = mapWrap.scrollTop, h = mapWrap.clientHeight;
+  if (y < top + rowH || y > top + h - 3 * rowH) mapWrap.scrollTop = Math.max(0, y - h / 3);
+}
+
+/* ---------- Simulation ---------- */
+function newJob(d, { reveal = false, delay = 0 } = {}) {
+  disk = d;
+  planDisk(d, settings.rearrange);
+  dirty = new Uint8Array(d.n); dirtyList = [];
+  job = {
+    phase: reveal ? 'reveal' : (settings.check ? 'check' : 'defrag'),
+    revealed: reveal ? 0 : d.n, ck: 0, prevRow: -1, prevLen: 0,
+    t: 0, stage: 0, op: null, head: 0, wait: delay,
+    moved: 0, elapsed: 0, paused: false, finished: false,
+    hl: new Uint8Array(d.n), done: new Uint8Array(d.n), startFrag: fragPct(d),
+  };
+  mapWrap.scrollTop = 0; userScrollAt = 0;
+  canvas.setAttribute('aria-label', `Cluster map of Drive ${d.letter}`);
+  layout(true);
+}
+function setHl(a, len, v) { for (let j = 0; j < len; j++) { job.hl[a + j] = v; mark(a + j); } }
+
+function nextOp() {
+  const d = disk, T = d.targets, O = d.order, maxRun = SPEEDS[settings.speed].run;
+  while (job.t < d.total) {
+    const p = T[job.t], c = O[job.t];
+    if (d.grid[p] === c) { job.done[p] = 1; mark(p); job.t++; continue; }
+    const s = d.pos[c];
+    let len = 1;
+    while (len < maxRun && job.t + len < d.total && T[job.t + len] === p + len && d.pos[O[job.t + len]] === s + len) len++;
+    len = Math.min(len, s - p);
+    return { src: s, dst: p, len };
+  }
+  return null;
+}
+function applyMove(op) {
+  const g = disk.grid, pos = disk.pos;
+  for (let j = 0; j < op.len; j++) {
+    const a = g[op.dst + j], b = g[op.src + j];
+    g[op.dst + j] = b; pos[b] = op.dst + j;
+    g[op.src + j] = a; if (a >= 0) pos[a] = op.src + j;
+    mark(op.dst + j); mark(op.src + j);
+  }
+  job.moved += op.len;
+}
+
+function step() {
+  const d = SPEEDS[settings.speed].d * disk.cfg.slow;
+  if (job.phase === 'reveal') {
+    const from = job.revealed;
+    job.revealed = Math.min(disk.n, from + cols);
+    markRange(from, job.revealed);
+    job.wait = 22;
+    if (job.revealed >= disk.n) { job.phase = settings.check ? 'check' : 'defrag'; job.wait = 300; }
+    return;
+  }
+  if (job.phase === 'check') {
+    if (job.prevRow >= 0) { setHl(job.prevRow, job.prevLen, 0); job.prevRow = -1; }
+    if (job.ck >= disk.n) { job.phase = 'defrag'; job.wait = Math.max(d * 3, 120); return; }
+    const len = Math.min(cols, disk.n - job.ck);
+    setHl(job.ck, len, 1);
+    job.prevRow = job.ck; job.prevLen = len; job.head = job.ck; job.ck += len;
+    Snd.tick('read', 0.02);
+    follow(job.prevRow);
+    job.wait = Math.max(d * 0.6, 6);
+    return;
+  }
+  if (job.phase === 'defrag') {
+    if (job.stage === 0) {
+      const op = nextOp();
+      if (!op) { finish(); return; }
+      job.op = op; setHl(op.src, op.len, 1);
+      Snd.tick('read', Math.abs(op.src - job.head) / disk.n);
+      job.head = op.src; job.stage = 1; job.wait = d;
+      follow(op.src);
+    } else if (job.stage === 1) {
+      const op = job.op;
+      setHl(op.src, op.len, 0); applyMove(op); setHl(op.dst, op.len, 2);
+      Snd.tick('write', Math.abs(op.dst - job.head) / disk.n);
+      job.head = op.dst; job.stage = 2; job.wait = d;
+      follow(op.dst);
+    } else {
+      const op = job.op;
+      setHl(op.dst, op.len, 0);
+      for (let j = 0; j < op.len; j++) job.done[op.dst + j] = 1;
+      job.t += op.len; job.stage = 0; job.op = null; job.wait = d * 0.25;
+    }
+  }
+}
+function advance(dt) {
+  let guard = 0;
+  while (guard++ < 3000) {
+    if (job.wait > dt) { job.wait -= dt; return; }
+    dt -= job.wait; job.wait = 0;
+    step();
+    if (job.finished) return;
+  }
+}
+function finish() {
+  job.finished = true; job.phase = 'done'; job.head = disk.targets[Math.max(0, disk.total - 1)] || 0;
+  disk.clean = true; disk.refragged = false;
+  markRange(0, disk.n);
+  setTimeout(() => { if (winOpen && job && job.finished) doneDialog(); }, 450);
+}
+
+/* ---------- Sound (Web Audio, starts only after a click) ---------- */
+const Snd = {
+  on: false, ac: null, out: null, noise: null, hum: null, lastT: 0,
+  init() {
+    if (this.ac) return true;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return false;
+    try { this.ac = new AC(); } catch (e) { return false; }
+    this.out = this.ac.createGain(); this.out.gain.value = 0.55; this.out.connect(this.ac.destination);
+    const len = this.ac.sampleRate, b = this.ac.createBuffer(1, len, this.ac.sampleRate), ch = b.getChannelData(0);
+    for (let i = 0; i < len; i++) ch[i] = Math.random() * 2 - 1;
+    this.noise = b; return true;
+  },
+  set(on) {
+    this.on = on;
+    if (on) { if (!this.init()) { this.on = false; } else if (this.ac.state === 'suspended') this.ac.resume(); }
+    settings.sound = this.on;
+    this.sync(); paintSpeaker();
+  },
+  sync() {
+    const want = this.on && winOpen && !minimized && job && !job.paused && !job.finished;
+    const floppy = !!(disk && disk.cfg.slow > 1);
+    if (this.hum && (!want || this.hum.floppy !== floppy)) this.humStop();
+    if (want && !this.hum) this.humStart(floppy);
+  },
+  humStart(floppy) {
+    const ac = this.ac, t = ac.currentTime, g = ac.createGain();
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(1, t + 0.5); g.connect(this.out);
+    const o = ac.createOscillator(); o.type = floppy ? 'sawtooth' : 'sine'; o.frequency.value = floppy ? 50 : 118;
+    const og = ac.createGain(); og.gain.value = floppy ? 0.01 : 0.02; o.connect(og).connect(g); o.start();
+    const n = ac.createBufferSource(); n.buffer = this.noise; n.loop = true;
+    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = floppy ? 280 : 650;
+    const ng = ac.createGain(); ng.gain.value = floppy ? 0.06 : 0.028; n.connect(lp).connect(ng).connect(g); n.start();
+    this.hum = { g, nodes: [o, n], floppy };
+  },
+  humStop() {
+    const h = this.hum; this.hum = null; if (!h) return;
+    const t = this.ac.currentTime;
+    h.g.gain.cancelScheduledValues(t); h.g.gain.setValueAtTime(h.g.gain.value, t); h.g.gain.linearRampToValueAtTime(0, t + 0.25);
+    h.nodes.forEach(n => n.stop(t + 0.3));
+  },
+  tick(kind, dist) {
+    if (!this.on || !this.ac) return;
+    const now = performance.now(); if (now - this.lastT < 26) return; this.lastT = now;
+    const ac = this.ac, floppy = disk.cfg.slow > 1;
+    let t = ac.currentTime + 0.005;
+    const count = kind === 'read' ? 1 + Math.min(3, Math.round(dist * 8)) : 1;
+    for (let k = 0; k < count; k++) {
+      const s = ac.createBufferSource(); s.buffer = this.noise;
+      const f = ac.createBiquadFilter(); f.type = 'bandpass';
+      f.frequency.value = floppy ? 450 + Math.random() * 300 : 2100 + Math.random() * 1900; f.Q.value = floppy ? 2 : 1.2;
+      const g = ac.createGain(), amp = (kind === 'read' ? 0.55 : 0.32) * (floppy ? 1.5 : 1);
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(amp, t + 0.0015);
+      g.gain.exponentialRampToValueAtTime(0.0005, t + (floppy ? 0.05 : 0.02));
+      s.connect(f).connect(g).connect(this.out);
+      s.start(t, Math.random() * 0.9, 0.07);
+      t += floppy ? 0.04 : 0.011 + Math.random() * 0.01;
+    }
+  },
+};
+function paintSpeaker() {
+  $('#btnSpeaker').innerHTML = SPEAKER(16, Snd.on);
+  $('#btnSpeaker').setAttribute('aria-label', Snd.on ? 'Turn drive sounds off' : 'Turn drive sounds on');
+  document.querySelector('.spk24').innerHTML = SPEAKER(24, Snd.on);
+  $('#smSoundChk').textContent = Snd.on ? '✓' : '';
+}
+document.querySelector('.spk24').style.display = 'grid';
+
+/* ---------- Window state ---------- */
+const mainWin = $('#mainWin'), mainBar = $('#mainBar'), modal = $('#modal');
+let winOpen = true, minimized = false;
+
+function showWindow() {
+  winOpen = true; minimized = false;
+  mainWin.hidden = false; $('#btnTask').hidden = false; $('#btnTask').classList.add('on');
+}
+function exitApp() {
+  while (stack.length) stack[stack.length - 1].close();
+  if (job) job.paused = true;
+  winOpen = false; minimized = false;
+  mainWin.hidden = true; $('#btnTask').hidden = true;
+  Snd.sync();
+}
+function minimize() { minimized = true; mainWin.hidden = true; $('#btnTask').classList.remove('on'); }
+function restore() { minimized = false; mainWin.hidden = false; $('#btnTask').classList.add('on'); layout(true); }
+function toggleMax() {
+  const on = mainWin.classList.toggle('max');
+  $('#btnMax').innerHTML = on ? G_RESTORE : G_MAX;
+  $('#btnMax').setAttribute('aria-label', on ? 'Restore' : 'Maximize');
+}
+function startDrive(L) {
+  showWindow();
+  newJob(disks[L], { reveal: true, delay: 150 });
+}
+function openApp() {
+  closeStartMenu();
+  if (winOpen) { if (minimized) restore(); return; }
+  refragmentClean();
+  selectDriveDialog();
+}
+
+/* ---------- Dialogs ---------- */
+const stack = []; let dlgSeq = 0;
+function openDialog({ title, body, buttons, onCancel, cls = '' }) {
+  const w = document.createElement('section');
+  const tid = 'dlg' + (++dlgSeq);
+  w.className = 'win dialog ' + cls;
+  w.setAttribute('role', 'dialog'); w.setAttribute('aria-modal', 'true'); w.setAttribute('aria-labelledby', tid);
+  w.innerHTML = `<header class="titlebar"><h2 id="${tid}">${title}</h2><div class="tb-btns"><button type="button" class="tb-btn close" data-close aria-label="Close">${G_CLOSE}</button></div></header><div class="win-body">${body}<div class="btn-row"></div></div>`;
+  const row = w.querySelector('.btn-row');
+  const api = {
+    el: w, def: null,
+    close() { const i = stack.indexOf(api); if (i >= 0) stack.splice(i, 1); w.remove(); syncModal(true); },
+    cancel() { api.close(); if (onCancel) onCancel(); },
+  };
+  for (const b of buttons) {
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'btn' + (b.default ? ' default' : ''); btn.textContent = b.label;
+    btn.addEventListener('click', () => { if (!b.keepOpen) api.close(); if (b.run) b.run(api); });
+    row.append(btn); if (b.default) api.def = btn;
+  }
+  w.querySelector('[data-close]').addEventListener('click', api.cancel);
+  stack.push(api); modal.append(w); syncModal(false);
+  (api.def || row.firstChild).focus();
+  return api;
+}
+function syncModal(refocus) {
+  modal.hidden = !stack.length;
+  stack.forEach((d, i) => d.el.classList.toggle('inactive', i < stack.length - 1));
+  mainWin.classList.toggle('inactive', stack.length > 0);
+  if (refocus && stack.length) { const top = stack[stack.length - 1]; (top.def || top.el.querySelector('.btn')).focus(); }
+}
+
+function driveInfo(L) {
+  const d = disks[L], f = fragPct(d), used = Math.round(100 * d.total / d.n);
+  let s = `${d.cfg.label}: ${fmt(d.total)} of ${fmt(d.n)} clusters in use (${used}%). `;
+  s += d.refragged ? `Drive ${L} has become ${f}% fragmented since it was last defragmented.` : `Drive ${L} is ${f}% fragmented.`;
+  if (f < 10) s += ` You don't need to defragment this drive now. If you want to defragment it anyway, click OK.`;
+  return s;
+}
+function selectDriveDialog() {
+  const current = (winOpen && disk) ? disk.letter : 'C';
+  const opts = Object.values(DRIVES).map(c => `<option value="${c.letter}"${c.letter === current ? ' selected' : ''}>Drive ${c.letter}  (${c.label})</option>`).join('');
+  const dlg = openDialog({
+    title: 'Select Drive',
+    body: `<div class="dlg-hero">${ICON(32)}<div><label for="driveSel">Which drive do you want to defragment?</label><select id="driveSel" class="sel">${opts}</select><p class="info" id="driveInfo"></p></div></div>`,
+    buttons: [
+      { label: 'OK', default: true, run: () => startDrive(sel.value) },
+      { label: 'Exit', run: () => exitApp() },
+      { label: 'Settings...', keepOpen: true, run: () => settingsDialog() },
+    ],
+  });
+  const sel = dlg.el.querySelector('#driveSel'), info = dlg.el.querySelector('#driveInfo');
+  const upd = () => info.textContent = driveInfo(sel.value);
+  sel.addEventListener('change', upd); upd();
+}
+function stopDialog() {
+  job.paused = true;
+  const p = pct();
+  openDialog({
+    title: 'Disk Defragmenter', cls: 'narrow',
+    body: `<p>Disk Defragmenter has stopped. Drive ${disk.letter} is ${p}% defragmented.</p><p class="note">Resume to finish the job, or pick another drive.</p>`,
+    buttons: [
+      { label: 'Resume', default: true, run: () => { job.paused = false; } },
+      { label: 'Select Drive...', run: () => selectDriveDialog() },
+      { label: 'Exit', run: () => exitApp() },
+    ],
+    onCancel: () => { job.paused = false; },
+  });
+}
+function doneDialog() {
+  openDialog({
+    title: 'Disk Defragmenter', cls: 'narrow',
+    body: `<p>Defragmentation of Drive ${disk.letter} is complete.</p><p class="note">${fmt(job.moved)} clusters moved in ${clockFmt(job.elapsed)}. Fragmentation went from ${job.startFrag}% to ${fragPct(disk)}%.</p><p>Do you want to quit Disk Defragmenter?</p>`,
+    buttons: [
+      { label: 'Yes', default: true, run: () => exitApp() },
+      { label: 'No', run: () => selectDriveDialog() },
+    ],
+  });
+}
+function settingsDialog() {
+  const radios = Object.entries(SPEEDS).map(([k, v]) => `<label class="opt"><input type="radio" class="rb" name="speed" id="spd-${k}" value="${k}"${settings.speed === k ? ' checked' : ''}><span>${v.label}</span></label>`).join('');
+  const dlg = openDialog({
+    title: 'Disk Defragmenter Settings',
+    body: `<fieldset><legend>When defragmenting my hard drive:</legend>
+        <label class="opt"><input type="checkbox" class="cb" id="setRearrange"${settings.rearrange ? ' checked' : ''}><span>Rearrange program files so my programs start faster</span></label>
+        <label class="opt"><input type="checkbox" class="cb" id="setCheck"${settings.check ? ' checked' : ''}><span>Check the drive for errors</span></label>
+      </fieldset>
+      <fieldset><legend>Simulation speed</legend><div class="radios">${radios}</div></fieldset>
+      <label class="opt"><input type="checkbox" class="cb" id="setFlash"${settings.flash ? ' checked' : ''}><span>Flash clusters green and red as they are read and written</span></label>
+      <label class="opt"><input type="checkbox" class="cb" id="setSound"${Snd.on ? ' checked' : ''}><span>Play hard drive sounds</span></label>
+      <p class="note">Speed, flashing and sound change right away. The two drive settings apply the next time a drive starts.</p>`,
+    buttons: [
+      { label: 'OK', default: true, run: () => {
+          settings.rearrange = q('#setRearrange').checked; settings.check = q('#setCheck').checked;
+          const r = dlg.el.querySelector('input[name=speed]:checked'); if (r) settings.speed = r.value;
+          const flash = q('#setFlash').checked; if (flash !== settings.flash) { settings.flash = flash; needFull = true; }
+          Snd.set(q('#setSound').checked); saveSettings();
+        } },
+      { label: 'Cancel' },
+    ],
+  });
+  const q = s => dlg.el.querySelector(s);
+}
+function legendDialog() {
+  const rows = [
+    ['opt', 'Optimized data that belongs to programs'],
+    ['prog', 'Data that belongs to programs'],
+    ['other', "Data that doesn't belong to programs"],
+    ['free', 'Free space'],
+    ['lock', 'Data that will not be moved'],
+    ['bad', 'Bad (damaged) area of the disk'],
+    ['read', "Data that's currently being read"],
+    ['write', "Data that's currently being written"],
+  ];
+  const dlg = openDialog({
+    title: 'Defrag Legend', cls: 'narrow',
+    body: `<div class="legend-list">${rows.map(([k, t]) => `<canvas width="13" height="13" data-k="${k}" aria-hidden="true"></canvas><span>${t}</span>`).join('')}</div><p class="note">Each box represents one disk cluster.</p>`,
+    buttons: [{ label: 'Close', default: true }],
+  });
+  dlg.el.querySelectorAll('canvas[data-k]').forEach(c => {
+    const x = c.getContext('2d'); x.fillStyle = '#808080'; x.fillRect(0, 0, 13, 13);
+    paintCell(x, 1, 1, 12, c.dataset.k);
+  });
+}
+
+/* ---------- UI binding ---------- */
+function pct() {
+  if (!job) return 0;
+  if (job.phase === 'reveal') return 0;
+  if (job.phase === 'check') return Math.floor(100 * job.ck / disk.n);
+  if (job.phase === 'defrag') return disk.total ? Math.floor(100 * job.t / disk.total) : 100;
+  return 100;
+}
+function statusLabel() {
+  if (job.finished) return 'Defragmentation complete.';
+  if (job.paused) return 'Defragmentation paused.';
+  return { reveal: 'Reading drive information...', check: 'Checking drive for errors...', defrag: 'Defragmenting file system...' }[job.phase];
+}
+function clockFmt(ms) {
+  const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+  return `${h}:${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+const shown = {};
+function setText(id, v) { if (shown[id] !== v) { shown[id] = v; $('#' + id).textContent = v; } }
+function updateUI() {
+  if (!job) return;
+  const p = pct(), L = disk.letter;
+  setText('statusText', statusLabel());
+  setText('pctText', `${p}% Complete`);
+  if (shown.bar !== p) { shown.bar = p; $('#bar').style.width = p + '%'; $('#progress').setAttribute('aria-valuenow', p); }
+  setText('sbCluster', `Cluster ${fmt(Math.min(job.head + 1, disk.n))} of ${fmt(disk.n)}`);
+  setText('sbMoved', `${fmt(job.moved)} clusters moved`);
+  setText('sbTime', `Elapsed ${clockFmt(job.elapsed)}`);
+  setText('btnPause', job.paused && !job.finished ? 'Resume' : 'Pause');
+  $('#btnPause').disabled = job.finished; $('#btnStop').disabled = job.finished;
+  setText('mainTitle', job.finished ? `Disk Defragmenter - Drive ${L}` : `Defragmenting Drive ${L}`);
+  setText('taskLabel', job.finished ? 'Disk Defragmenter' : `${p}% - Defragmenting Drive ${L}`);
+  Snd.sync();
+}
+
+$('#btnStop').addEventListener('click', stopDialog);
+$('#btnPause').addEventListener('click', () => { job.paused = !job.paused; });
+$('#btnLegend').addEventListener('click', legendDialog);
+$('#btnSettings').addEventListener('click', settingsDialog);
+$('#btnDetails').addEventListener('click', () => {
+  const compact = mainWin.classList.toggle('compact');
+  $('#btnDetails').textContent = compact ? 'Show Details' : 'Hide Details';
+  if (!compact) requestAnimationFrame(() => layout(true));
+});
+$('#btnMin').addEventListener('click', minimize);
+$('#btnMax').addEventListener('click', () => { toggleMax(); });
+$('#btnClose').addEventListener('click', exitApp);
+mainBar.addEventListener('dblclick', e => { if (!e.target.closest('button')) toggleMax(); });
+$('#btnTask').addEventListener('click', () => { if (minimized) restore(); else minimize(); });
+$('#deskIcon').addEventListener('click', openApp);
+$('#btnSpeaker').addEventListener('click', () => Snd.set(!Snd.on));
+
+// Drag the main window by its title bar
+let dx = 0, dy = 0;
+mainBar.addEventListener('pointerdown', e => {
+  if (e.target.closest('button') || mainWin.classList.contains('max') || e.button !== 0) return;
+  const sx = e.clientX, sy = e.clientY, ox = dx, oy = dy;
+  const r = mainWin.getBoundingClientRect(), dr = $('#desk').getBoundingClientRect();
+  mainBar.setPointerCapture(e.pointerId);
+  const move = ev => {
+    let nx = ox + ev.clientX - sx, ny = oy + ev.clientY - sy;
+    const left = r.left + (nx - ox), top = r.top + (ny - oy);
+    if (top < dr.top) ny += dr.top - top;
+    if (top > dr.bottom - 24) ny -= top - (dr.bottom - 24);
+    if (left + r.width < dr.left + 60) nx += dr.left + 60 - (left + r.width);
+    if (left > dr.right - 60) nx -= left - (dr.right - 60);
+    dx = nx; dy = ny;
+    mainWin.style.setProperty('--dx', dx + 'px'); mainWin.style.setProperty('--dy', dy + 'px');
+  };
+  const up = () => { mainBar.removeEventListener('pointermove', move); mainBar.removeEventListener('pointerup', up); mainBar.removeEventListener('pointercancel', up); };
+  mainBar.addEventListener('pointermove', move); mainBar.addEventListener('pointerup', up); mainBar.addEventListener('pointercancel', up);
+});
+window.addEventListener('resize', () => { dx = dy = 0; mainWin.style.setProperty('--dx', '0px'); mainWin.style.setProperty('--dy', '0px'); });
+
+// Start menu
+const startMenu = $('#startMenu');
+function closeStartMenu() { startMenu.hidden = true; $('#btnStart').classList.remove('on'); $('#btnStart').setAttribute('aria-expanded', 'false'); }
+$('#btnStart').addEventListener('click', e => {
+  e.stopPropagation();
+  const open = startMenu.hidden;
+  startMenu.hidden = !open; $('#btnStart').classList.toggle('on', open); $('#btnStart').setAttribute('aria-expanded', String(open));
+  if (open) $('#smDefrag').focus();
+});
+document.addEventListener('pointerdown', e => { if (!startMenu.hidden && !startMenu.contains(e.target) && !e.target.closest('#btnStart')) closeStartMenu(); });
+$('#smDefrag').addEventListener('click', openApp);
+$('#smSound').addEventListener('click', () => { Snd.set(!Snd.on); closeStartMenu(); });
+$('#smShut').addEventListener('click', () => { closeStartMenu(); exitApp(); $('#shutdown').hidden = false; });
+$('#shutdown').addEventListener('click', () => {
+  $('#shutdown').hidden = true; freshDisks();
+  showWindow(); newJob(disks.C, { reveal: true, delay: 400 });
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (!startMenu.hidden) { closeStartMenu(); $('#btnStart').focus(); return; }
+  if (stack.length) stack[stack.length - 1].cancel();
+});
+
+// Clock
+function tickClock() { $('#clock').textContent = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }); }
+tickClock(); setInterval(tickClock, 10000);
+
+/* ---------- Boot ---------- */
+paintSpeaker();
+freshDisks();
+newJob(disks.C, { delay: 1200 });
+flush(); updateUI();
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(now - last, 100); last = now;
+  if (job && winOpen && !job.paused && !job.finished) { job.elapsed += dt; advance(dt); }
+  flush(); updateUI();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
